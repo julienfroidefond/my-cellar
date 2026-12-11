@@ -1,3 +1,5 @@
+import type { MaturityPhase } from "@/lib/maturity-phase";
+
 export type WineRef = {
   id: string;           // WineVintageSlot.id (racked) OR WineVintage.id (unracked)
   vintageId: string;    // WineVintage.id (always)
@@ -11,6 +13,10 @@ export type WineRef = {
   appellation: string | null;
   region: string | null;
   imageUrl: string | null;
+  drinkFrom: number | null;     // fenêtre de dégustation (renseignée ou estimée)
+  drinkUntil: number | null;
+  maturityPhase: MaturityPhase | null;
+  maturityManual: boolean;      // true si la fenêtre est renseignée à la main
   rackId: string | null;
   rackRow: number | null;
   rackCol: number | null;

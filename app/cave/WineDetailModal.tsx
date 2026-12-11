@@ -7,6 +7,7 @@ import { Eye, PackageMinus, Undo2, Wine, X } from "lucide-react";
 import { WineColor } from "@/components/WineTile";
 import { BOTTLE, BOTTLE_FALLBACK } from "./constants";
 import { StarRatingInput } from "@/components/StarRating";
+import { MATURITY_PHASES } from "@/lib/maturity-phase";
 import { REMOVAL_REASON_LABELS, SELECTABLE_REMOVAL_REASONS } from "@/lib/history";
 import type { WineRef } from "./types";
 
@@ -30,6 +31,9 @@ export function WineDetailModal({
   onRemove: (payload: RemovalPayload) => void;
 }) {
   const c = BOTTLE[wine.color ?? ""] ?? BOTTLE_FALLBACK;
+  const phaseMeta = wine.maturityPhase
+    ? MATURITY_PHASES.find((phase) => phase.key === wine.maturityPhase) ?? null
+    : null;
   const [askingRating, setAskingRating] = useState(false);
   const [rating, setRating] = useState<number | null>(null);
   const [askingRemoval, setAskingRemoval] = useState(false);
@@ -115,6 +119,33 @@ export function WineDetailModal({
             <dt className="label">En cave</dt>
             <dd className="mt-0.5 text-sm font-semibold tabular">
               {wine.totalInCellar} bouteille{wine.totalInCellar > 1 ? "s" : ""}
+            </dd>
+          </div>
+          <div className="col-span-2 bg-surface px-5 py-3">
+            <dt className="label">Maturité</dt>
+            <dd className="mt-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              {phaseMeta ? (
+                <>
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span
+                      className="badge"
+                      style={{ background: phaseMeta.background, color: phaseMeta.color }}
+                    >
+                      {phaseMeta.title}
+                    </span>
+                    <span className="text-xs text-muted">
+                      {wine.maturityManual ? "fenêtre renseignée" : "fenêtre estimée"}
+                    </span>
+                  </span>
+                  {wine.drinkFrom != null && wine.drinkUntil != null && (
+                    <span className="text-sm font-semibold tabular">
+                      {wine.drinkFrom}–{wine.drinkUntil}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="text-sm text-muted">Non estimée</span>
+              )}
             </dd>
           </div>
         </dl>

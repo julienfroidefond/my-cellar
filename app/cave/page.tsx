@@ -9,6 +9,8 @@ import {
   numColsForConfig,
 } from "@/lib/rack-configs";
 import CaveInteractive, { type RackData } from "./CaveInteractive";
+import { estimateMaturity } from "@/lib/maturity";
+import { getMaturityPhase } from "@/lib/maturity-phase";
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
@@ -37,6 +39,36 @@ export default async function CavePage() {
   // For each vintage, compute total bottles physically placed in racks
   function rackedTotal(v: (typeof allVintages)[number]): number {
     return v.slots.reduce((s, slot) => s + slot.quantity, 0);
+  }
+
+  // Fenêtre de dégustation : renseignée sur le millésime, sinon estimée.
+  const currentYear = new Date().getFullYear();
+  function maturityFor(v: {
+    drinkFrom: number | null;
+    drinkUntil: number | null;
+    vintage: number | null;
+    wine: { region: string | null; appellation: string | null; color: string | null };
+  }) {
+    const hasManual = v.drinkFrom != null || v.drinkUntil != null;
+    const estimate = v.drinkFrom != null && v.drinkUntil != null
+      ? null
+      : estimateMaturity({
+          region: v.wine.region,
+          appellation: v.wine.appellation,
+          color: v.wine.color,
+          vintage: v.vintage,
+        });
+    const drinkFrom = v.drinkFrom ?? estimate?.drinkFrom ?? null;
+    const drinkUntil = v.drinkUntil ?? estimate?.drinkUntil ?? null;
+    return {
+      drinkFrom,
+      drinkUntil,
+      maturityPhase:
+        drinkFrom != null && drinkUntil != null
+          ? getMaturityPhase(drinkFrom, drinkUntil, currentYear)
+          : null,
+      maturityManual: hasManual,
+    };
   }
 
   // Vintages with at least one bottle not yet in a rack slot
@@ -77,6 +109,7 @@ export default async function CavePage() {
         appellation: slot.vintage.wine.appellation,
         region: slot.vintage.wine.region,
         imageUrl: slot.vintage.wine.imageUrl,
+        ...maturityFor(slot.vintage),
         rackId: slot.rackId,
         rackRow: slot.rackRow,
         rackCol: slot.rackCol,
@@ -97,6 +130,7 @@ export default async function CavePage() {
     appellation: v.wine.appellation,
     region: v.wine.region,
     imageUrl: v.wine.imageUrl,
+    ...maturityFor(v),
     rackId: null,
     rackRow: null,
     rackCol: null,
