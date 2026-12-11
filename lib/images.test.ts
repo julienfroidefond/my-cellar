@@ -3,6 +3,12 @@ import { mkdir, writeFile } from "fs/promises";
 
 vi.mock("fs/promises", () => ({ mkdir: vi.fn(), writeFile: vi.fn() }));
 
+// Le garde SSRF résout le DNS avant de télécharger : on simule une adresse
+// publique pour que les tests ne dépendent pas du réseau.
+vi.mock("node:dns/promises", () => ({
+  lookup: vi.fn(async () => [{ address: "93.184.216.34", family: 4 }]),
+}));
+
 import { downloadExternalImage } from "./images";
 import { WINE_IMAGES_DIR, getWineImagePath } from "./wine-images";
 
@@ -33,6 +39,17 @@ describe("downloadExternalImage", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("refuse les URL internes sans les télécharger", async () => {
+    expect(await downloadExternalImage("http://127.0.0.1:8080/secret.png", "w6")).toBe(
+      "http://127.0.0.1:8080/secret.png",
+    );
+    expect(await downloadExternalImage("http://localhost/secret.png", "w7")).toBe(
+      "http://localhost/secret.png",
+    );
+    expect(await downloadExternalImage("file:///etc/passwd", "w8")).toBe("file:///etc/passwd");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("renvoie l'URL d'origine quand le téléchargement échoue", async () => {
     fetchMock.mockResolvedValue({ ok: false } as Response);
 
@@ -58,6 +75,15 @@ describe("downloadExternalImage", () => {
   it("retombe sur .jpg quand le content-type est absent", async () => {
     fetchMock.mockResolvedValue(imageResponse(null));
     expect(await downloadExternalImage("https://exemple.com/abc", "w3")).toBe("/wine-images/w3.jpg");
+  });
+
+  it("refuse un identifiant de vin qui sortirait du dossier d'images", async () => {
+    fetchMock.mockResolvedValue(imageResponse("image/png"));
+
+    expect(await downloadExternalImage("https://exemple.com/abc", "../../evil")).toBe(
+      "https://exemple.com/abc",
+    );
+    expect(writeFileMock).not.toHaveBeenCalled();
   });
 
   it("renvoie l'URL d'origine quand la requête lève", async () => {
