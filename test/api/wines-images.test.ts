@@ -5,6 +5,15 @@ import { join } from "node:path";
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createWine } from "../factories";
+import { resetDatabase } from "../reset-db";
+
+// Le garde SSRF résout le DNS avant de télécharger : on simule une adresse
+// publique pour que ces tests ne dépendent pas du réseau.
+vi.mock("node:dns/promises", () => ({
+  lookup: vi.fn(async () => [{ address: "93.184.216.34", family: 4 }]),
+}));
+
 /**
  * Toutes les routes d'images écrivent dans `public/wines`. On redirige ce
  * dossier vers un répertoire temporaire pour ne jamais toucher au dépôt.
@@ -28,6 +37,12 @@ vi.mock("@/lib/wine-images", () => {
     getWineImageUrl: (filename: string) => `/wine-images/${filename}`,
     getWineImagePath: (filename: string) => `${IMAGES_DIR}/${filename}`,
     getLegacyWineImagePath: (filename: string) => `${LEGACY_DIR}/${filename}`,
+    isSafeWineImageFilename: (filename: string) =>
+      Boolean(filename) &&
+      filename !== "." &&
+      filename !== ".." &&
+      !/[/\\\0]/.test(filename) &&
+      filename.length <= 255,
     resolveServedWineImagePath: async (filename: string) => {
       for (const candidate of [`${IMAGES_DIR}/${filename}`, `${LEGACY_DIR}/${filename}`]) {
         if (existsSync(candidate)) return candidate;
@@ -226,6 +241,8 @@ describe("POST /api/import/images", () => {
 });
 
 describe("POST /api/wines/remove-background", () => {
+  beforeEach(resetDatabase);
+
   it("refuse un JSON invalide", async () => {
     const res = await REMOVE_BACKGROUND(rawRequest("{pas du json"));
     expect(res.status).toBe(400);
@@ -236,9 +253,21 @@ describe("POST /api/wines/remove-background", () => {
     expect(res.status).toBe(400);
   });
 
-  it("renvoie 404 quand l'image locale n'existe pas", async () => {
+  it("refuse un vin inconnu", async () => {
     const res = await REMOVE_BACKGROUND(
-      jsonRequest({ id: "w1", imageUrl: "/wine-images/absente.png" }),
+      jsonRequest({ id: "inconnu", imageUrl: "/wine-images/source.png" }),
+    );
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "Vin introuvable" });
+    expect(worker.spawns).toBe(0);
+  });
+
+  it("renvoie 404 quand l'image locale n'existe pas", async () => {
+    const wine = await createWine();
+
+    const res = await REMOVE_BACKGROUND(
+      jsonRequest({ id: wine.id, imageUrl: "/wine-images/absente.png" }),
     );
     expect(res.status).toBe(404);
     expect(worker.spawns).toBe(0);
@@ -246,14 +275,15 @@ describe("POST /api/wines/remove-background", () => {
 
   it("détoure une image locale et enregistre le résultat", async () => {
     writeFileSync(`${IMAGES_DIR}/source.png`, Buffer.from("source"));
+    const wine = await createWine();
 
     const res = await REMOVE_BACKGROUND(
-      jsonRequest({ id: "w1", imageUrl: "/wine-images/source.png?cache=1" }),
+      jsonRequest({ id: wine.id, imageUrl: "/wine-images/source.png?cache=1" }),
     );
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ url: "/wine-images/w1-cutout.png" });
-    expect(readFileSync(`${IMAGES_DIR}/w1-cutout.png`)).toEqual(CUTOUT);
+    expect(await res.json()).toEqual({ url: `/wine-images/${wine.id}-cutout.png` });
+    expect(readFileSync(`${IMAGES_DIR}/${wine.id}-cutout.png`)).toEqual(CUTOUT);
 
     const payload = JSON.parse(worker.stdinPayload);
     expect(payload).toEqual({
@@ -263,13 +293,14 @@ describe("POST /api/wines/remove-background", () => {
   });
 
   it("télécharge une image distante avant de la détourer", async () => {
+    const wine = await createWine();
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response(CUTOUT, { headers: { "content-type": "image/jpeg; charset=binary" } })),
     );
 
     const res = await REMOVE_BACKGROUND(
-      jsonRequest({ id: "w2", imageUrl: "https://exemple.test/vin.jpg" }),
+      jsonRequest({ id: wine.id, imageUrl: "https://exemple.test/vin.jpg" }),
     );
 
     expect(res.status).toBe(200);
@@ -278,10 +309,11 @@ describe("POST /api/wines/remove-background", () => {
   });
 
   it("échoue si l'image distante ne se télécharge pas", async () => {
+    const wine = await createWine();
     vi.stubGlobal("fetch", vi.fn(async () => new Response("nope", { status: 403 })));
 
     const res = await REMOVE_BACKGROUND(
-      jsonRequest({ id: "w3", imageUrl: "https://exemple.test/403.jpg" }),
+      jsonRequest({ id: wine.id, imageUrl: "https://exemple.test/403.jpg" }),
     );
 
     expect(res.status).toBe(400);
@@ -289,12 +321,45 @@ describe("POST /api/wines/remove-background", () => {
     vi.unstubAllGlobals();
   });
 
+  it("refuse une URL distante interne", async () => {
+    const wine = await createWine();
+
+    const res = await REMOVE_BACKGROUND(
+      jsonRequest({ id: wine.id, imageUrl: "http://169.254.169.254/latest/meta-data" }),
+    );
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Adresse interne refusée : 169.254.169.254" });
+    expect(worker.spawns).toBe(0);
+  });
+
+  it("refuse un identifiant qui tenterait de sortir du dossier d'images", async () => {
+    const res = await REMOVE_BACKGROUND(
+      jsonRequest({ id: "../../../tmp/pwn", imageUrl: "/wine-images/source.png" }),
+    );
+
+    expect(res.status).toBe(404);
+    expect(worker.spawns).toBe(0);
+  });
+
+  it("refuse un nom de fichier local invalide", async () => {
+    const wine = await createWine();
+
+    const res = await REMOVE_BACKGROUND(
+      jsonRequest({ id: wine.id, imageUrl: "/wine-images/" }),
+    );
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "URL d'image locale invalide" });
+  });
+
   it("remonte un échec du worker", async () => {
     writeFileSync(`${IMAGES_DIR}/source.png`, CUTOUT);
+    const wine = await createWine();
     worker.stdout = JSON.stringify({ ok: false, error: "modèle indisponible" });
 
     const res = await REMOVE_BACKGROUND(
-      jsonRequest({ id: "w4", imageUrl: "/wine-images/source.png" }),
+      jsonRequest({ id: wine.id, imageUrl: "/wine-images/source.png" }),
     );
 
     expect(res.status).toBe(500);
@@ -303,12 +368,13 @@ describe("POST /api/wines/remove-background", () => {
 
   it("remonte un crash du worker", async () => {
     writeFileSync(`${IMAGES_DIR}/source.png`, CUTOUT);
+    const wine = await createWine();
     worker.stdout = "";
     worker.stderr = "onnxruntime a explosé";
     worker.exitCode = 1;
 
     const res = await REMOVE_BACKGROUND(
-      jsonRequest({ id: "w5", imageUrl: "/wine-images/source.png" }),
+      jsonRequest({ id: wine.id, imageUrl: "/wine-images/source.png" }),
     );
 
     expect(res.status).toBe(500);
@@ -319,10 +385,11 @@ describe("POST /api/wines/remove-background", () => {
 
   it("remonte une réponse worker illisible", async () => {
     writeFileSync(`${IMAGES_DIR}/source.png`, CUTOUT);
+    const wine = await createWine();
     worker.stdout = "pas du json";
 
     const res = await REMOVE_BACKGROUND(
-      jsonRequest({ id: "w6", imageUrl: "/wine-images/source.png" }),
+      jsonRequest({ id: wine.id, imageUrl: "/wine-images/source.png" }),
     );
 
     expect(res.status).toBe(500);
