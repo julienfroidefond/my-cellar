@@ -204,7 +204,7 @@ Classé par ratio risque / effort. Les points 1 à 5 sont traités au §6 ; le p
 - **Dependabot security updates : `disabled`** → à activer (Settings → Code security → Dependabot security updates). C'est la cause pour laquelle ces 26 alertes ont dû être corrigées à la main via `overrides` ; avec les updates activées, Dependabot aurait proposé les PR de correctif (la configuration `.github/dependabot.yml` est déjà prête : groupe `security` + `applies-to: security-updates`).
 - Secret scanning : **enabled** ; push protection : **enabled** ; non-provider patterns : **disabled** ; validity checks : **disabled** (optionnel, coûte des appels API).
 - Code scanning : pas de workflow CodeQL dans `.github/workflows/` → **default setup** actif (les runs `CodeQL` apparaissent sur `main`). Laisser ainsi.
-- CodeQL : configurer un *path filter* ou des dismissals motivées pour `lib/api-token.ts` (§2.9) afin de garder le signal utile.
+- CodeQL : les deux alertes résiduelles (`lib/api-token.ts` §2.9, `lib/remote-image.ts:188` §6.1) sont des faux positifs / limites d'analyse. Pour garder le signal utile, le mainteneur peut les passer en « won't fix » avec le commentaire de justification, ou basculer en *advanced setup* avec `AlertSuppression.ql` + `advanced-security/dismiss-alerts` pour que les commentaires `codeql[...]` soient appliqués automatiquement.
 - Repo **public** : aucune conséquence sur les secrets (0 alerte), mais cela augmente l'intérêt d'un SSRF/traversal exploitables par un compte authentifié.
 
 ## Annexe — commandes utilisées
@@ -227,7 +227,12 @@ npm outdated --json
 
 ## 6. Correctifs appliqués — branche `julienfroidefond/sec-my-cellar`
 
-Les 8 alertes CodeQL sont traitées. Aucune alerte n'a été fermée ni modifiée via l'API GitHub : les deux faux positifs / limites d'analyse restants sont supprimés **dans le code** par un commentaire `// codeql[...]` justifié, relu dans la PR.
+Bilan : **7 des 8 alertes disparaissent** de l'analyse (4 `path-injection`, 1 XSS, et les 2 SSRF d'origine, dont le sink a été déplacé dans `lib/remote-image.ts`). Deux résultats restent visibles côté GitHub :
+
+- l'alerte SSRF du sink déplacé (`lib/remote-image.ts:188`, devenue l'alerte #9 sur la PR #16) : le contrôle est *runtime*, l'analyse statique ne le modélise pas ;
+- l'alerte `js/insufficient-password-hash` (faux positif, §6.4), reconnue comme la même alerte malgré le décalage de ligne.
+
+Les deux portent un commentaire `// codeql[...]` justifié, qui documente l'intention et alimente `AlertSuppression.ql` si la requête est ajoutée à l'analyse. **Attention** : GitHub code scanning n'applique pas nativement ces suppressions (le `suppressions[]` du SARIF est ignoré, cf. github/codeql#11427) ; sans la requête `AlertSuppression.ql` + l'action `advanced-security/dismiss-alerts`, l'alerte reste ouverte et doit être évaluée par un relecteur. Conformément à la consigne, **aucune alerte n'a été fermée via l'API GitHub**.
 
 ### 6.1 `js/request-forgery` (2 × critical) — corrigé
 
@@ -241,6 +246,8 @@ Nouveau module `lib/remote-image.ts`, utilisé par `lib/images.ts` et `app/api/w
 L'analyse statique ne modélise pas cette validation runtime : le `fetch` final est donc marqué `// codeql[js/request-forgery]` avec la justification « URL validée par `assertPublicImageUrl` » (`lib/remote-image.ts`). Le comportement (télécharger une URL publique arbitraire collée par l'utilisateur) est le comportement attendu du picker ; le seul moyen de satisfaire la règle sans suppression serait une allowlist d'hôtes, qui casserait la fonctionnalité. Limite résiduelle documentée : rebinding DNS entre la résolution et le `fetch` (risque accepté, app mono-utilisateur).
 
 Tests : `lib/remote-image.test.ts` (URL internes, `localhost`, `*.local`/`*.internal`, `169.254.169.254`, IPv4/IPv6 privées, redirections internes, taille, 403, timeouts) et `lib/images.test.ts` (aucun `fetch` pour une cible interne).
+
+Côté GitHub (default setup), cette validation runtime n'est pas visible : l'alerte critique réapparaît sur le sink déplacé (`lib/remote-image.ts:188`, alerte #9 de la PR #16 -> « 1 new alert including 1 critical »). Les alertes d'origine #1 et #2 sont en revanche bien fermées. Supprimer aussi le sink résiduel imposerait, au choix : une allowlist d'hôtes (casse le collage d'URL), ou le passage en *advanced setup* avec `codeql/javascript-queries:AlertSuppression.ql` + `advanced-security/dismiss-alerts` (dismissal via l'API, volontairement non fait ici). Le commentaire `// codeql[js/request-forgery]` est conservé pour documenter le choix et pour ce second montage.
 
 ### 6.2 `js/path-injection` (4 × high) — corrigé
 
@@ -260,6 +267,8 @@ Sinks durcis : `lib/images.ts` (write), `app/api/wines/upload-image/route.ts` (w
 
 `lib/api-token.ts` : SHA-256 d'un token `randomBytes(32)` (256 bits), pas d'un mot de passe humain. Commentaire détaillé + `// codeql[js/insufficient-password-hash]` sur la ligne de hachage.
 
+Côté GitHub, l'alerte #8 reste ouverte : elle est reconnue comme la même alerte (simple décalage de ligne), donc la PR n'en crée pas de nouvelle. Même remarque que §6.1 sur l'absence de prise en compte native des commentaires `codeql[...]`.
+
 ### 6.5 Vérifications
 
 ```sh
@@ -270,9 +279,11 @@ npm run test:coverage     # 26 fichiers, 284 tests, seuils respectés
 
 Analyse CodeQL locale (CLI 2.27.6, suite `javascript-code-scanning`, `AlertSuppression.ql` inclus) :
 
-| Règle | Avant | Après analyse |
-| --- | --- | --- |
-| `js/request-forgery` | 2 | 1 sink résiduel, **supprimé in-source** et justifié |
-| `js/path-injection` | 4 | 0 |
-| `js/xss-through-dom` | 1 | 0 |
-| `js/insufficient-password-hash` | 1 | 1, **supprimé in-source** (faux positif) |
+| Règle | Avant | CLI local (`AlertSuppression.ql` inclus) | PR #16 (default setup) |
+| --- | --- | --- | --- |
+| `js/request-forgery` | 2 | 1 sink résiduel, supprimé in-source | 2 fermées, 1 nouvelle sur le sink déplacé |
+| `js/path-injection` | 4 | 0 | 0 |
+| `js/xss-through-dom` | 1 | 0 | 0 |
+| `js/insufficient-password-hash` | 1 | 1, supprimé in-source (faux positif) | 1 (inchangée) |
+
+Le contrôle `CodeQL` de la PR #16 est donc en échec (« 1 new alert including 1 critical severity security vulnerability ») : c'est attendu et documenté ci-dessus, pas une régression détectée.

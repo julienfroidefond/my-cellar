@@ -20,6 +20,6 @@ export function generateApiToken(): string {
  * remplacer par un KDF lent sans revoir ce raisonnement.
  */
 export function hashApiToken(token: string): string {
-  // codeql[js/insufficient-password-hash]
+  // codeql[js/insufficient-password-hash] -- SHA-256 d'un token aléatoire de 256 bits, pas d'un mot de passe humain (cf. SECURITY-AUDIT.md §6.4).
   return createHash("sha256").update(token).digest("hex");
 }

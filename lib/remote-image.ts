@@ -184,7 +184,7 @@ export async function fetchRemoteImage(
       // revalidées à chaque hop. L'analyse statique ne modélise pas ce
       // contrôle runtime : le fetch d'URL publiques arbitraires est le
       // comportement attendu du picker.
-      // codeql[js/request-forgery]
+      // codeql[js/request-forgery] -- URL validée à l'exécution par `assertPublicImageUrl` (cf. SECURITY-AUDIT.md §6.1).
       res = await fetch(url, {
         redirect: "manual",
         signal: AbortSignal.timeout(timeoutMs),
