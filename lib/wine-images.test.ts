@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { access } from "fs/promises";
+import { access, realpath } from "fs/promises";
 import { join } from "path";
 
-vi.mock("fs/promises", () => ({ access: vi.fn() }));
+vi.mock("fs/promises", () => ({ access: vi.fn(), realpath: vi.fn() }));
 
 import {
   LEGACY_WINE_IMAGES_DIR,
@@ -11,11 +11,14 @@ import {
   getWineImageContentType,
   getWineImagePath,
   getWineImageUrl,
+  isSafeWineImageFilename,
   normalizeWineImageUrl,
   resolveServedWineImagePath,
+  resolveWineImagePath,
 } from "./wine-images";
 
 const accessMock = vi.mocked(access);
+const realpathMock = vi.mocked(realpath);
 
 describe("getWineImageUrl / chemins", () => {
   it("préfixe les URL servies", () => {
@@ -25,6 +28,47 @@ describe("getWineImageUrl / chemins", () => {
   it("résout les chemins disque (actuel et legacy)", () => {
     expect(getWineImagePath("abc.jpg")).toBe(join(WINE_IMAGES_DIR, "abc.jpg"));
     expect(getLegacyWineImagePath("abc.jpg")).toBe(join(LEGACY_WINE_IMAGES_DIR, "abc.jpg"));
+  });
+});
+
+describe("isSafeWineImageFilename", () => {
+  it("accepte un simple nom de fichier", () => {
+    expect(isSafeWineImageFilename("abc.jpg")).toBe(true);
+    expect(isSafeWineImageFilename("w1-cutout.png")).toBe(true);
+  });
+
+  it("refuse les séparateurs, les segments spéciaux et l'octet nul", () => {
+    expect(isSafeWineImageFilename("")).toBe(false);
+    expect(isSafeWineImageFilename(".")).toBe(false);
+    expect(isSafeWineImageFilename("..")).toBe(false);
+    expect(isSafeWineImageFilename("../cellar.db")).toBe(false);
+    expect(isSafeWineImageFilename("sous-dossier/abc.png")).toBe(false);
+    expect(isSafeWineImageFilename("sous-dossier\\abc.png")).toBe(false);
+    expect(isSafeWineImageFilename("abc\0.png")).toBe(false);
+    expect(isSafeWineImageFilename("a".repeat(256))).toBe(false);
+  });
+});
+
+describe("resolveWineImagePath", () => {
+  it("résout un fichier sous la racine", () => {
+    expect(resolveWineImagePath(WINE_IMAGES_DIR, "abc.jpg")).toBe(join(WINE_IMAGES_DIR, "abc.jpg"));
+  });
+
+  it("accepte un sous-dossier relatif", () => {
+    expect(resolveWineImagePath(WINE_IMAGES_DIR, "2015/abc.jpg")).toBe(
+      join(WINE_IMAGES_DIR, "2015", "abc.jpg"),
+    );
+  });
+
+  it("refuse la remontée de répertoire et les chemins absolus", () => {
+    expect(resolveWineImagePath(WINE_IMAGES_DIR, "../cellar.db")).toBeNull();
+    expect(resolveWineImagePath(WINE_IMAGES_DIR, "../../etc/passwd")).toBeNull();
+    expect(resolveWineImagePath(WINE_IMAGES_DIR, "/etc/passwd")).toBeNull();
+    expect(resolveWineImagePath(WINE_IMAGES_DIR, "")).toBeNull();
+  });
+
+  it("refuse une racine elle-même", () => {
+    expect(resolveWineImagePath(WINE_IMAGES_DIR, ".")).toBeNull();
   });
 });
 
@@ -81,6 +125,8 @@ describe("normalizeWineImageUrl", () => {
 describe("resolveServedWineImagePath", () => {
   beforeEach(() => {
     accessMock.mockReset();
+    realpathMock.mockReset();
+    realpathMock.mockImplementation(async (path) => String(path));
   });
 
   it("renvoie le chemin actuel quand il existe", async () => {
@@ -102,5 +148,31 @@ describe("resolveServedWineImagePath", () => {
     accessMock.mockRejectedValue(new Error("absent"));
 
     expect(await resolveServedWineImagePath("abc.jpg")).toBeNull();
+  });
+
+  it("accepte un sous-dossier", async () => {
+    accessMock.mockResolvedValue(undefined);
+
+    expect(await resolveServedWineImagePath("2015/abc.jpg")).toBe(
+      join(WINE_IMAGES_DIR, "2015", "abc.jpg"),
+    );
+  });
+
+  it("refuse la remontée de répertoire et les chemins absolus", async () => {
+    accessMock.mockResolvedValue(undefined);
+
+    expect(await resolveServedWineImagePath("../cellar.db")).toBeNull();
+    expect(await resolveServedWineImagePath("../../etc/passwd")).toBeNull();
+    expect(await resolveServedWineImagePath("/etc/passwd")).toBeNull();
+    expect(accessMock).not.toHaveBeenCalled();
+  });
+
+  it("refuse un lien symbolique qui pointe hors du dossier", async () => {
+    accessMock.mockResolvedValue(undefined);
+    realpathMock.mockImplementation(async (path) =>
+      String(path) === WINE_IMAGES_DIR ? WINE_IMAGES_DIR : "/etc/passwd",
+    );
+
+    expect(await resolveServedWineImagePath("lien.png")).toBeNull();
   });
 });

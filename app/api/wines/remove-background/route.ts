@@ -1,8 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
-import { mkdir, readFile, writeFile } from "fs/promises";
-import { extname, join } from "path";
+import { access, mkdir, readFile, realpath, writeFile } from "fs/promises";
+import { extname, isAbsolute, relative, resolve } from "path";
 import { spawn } from "child_process";
-import { WINE_IMAGES_DIR, getWineImagePath, getWineImageUrl, resolveServedWineImagePath } from "@/lib/wine-images";
+import { prisma } from "@/lib/db";
+import { RemoteImageError, fetchRemoteImage } from "@/lib/remote-image";
+import {
+  LEGACY_WINE_IMAGES_DIR,
+  WINE_IMAGES_DIR,
+  getWineImageUrl,
+  isSafeWineImageFilename,
+} from "@/lib/wine-images";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png",
@@ -12,8 +19,9 @@ const MIME_BY_EXT: Record<string, string> = {
   ".gif": "image/gif",
 };
 
-const WORKER = join(process.cwd(), "scripts/remove-bg-worker.mjs");
+const WORKER = resolve(process.cwd(), "scripts/remove-bg-worker.mjs");
 const TIMEOUT_MS = 120_000;
+const WINE_IMAGE_ROOTS = [WINE_IMAGES_DIR, LEGACY_WINE_IMAGES_DIR];
 
 function runWorker(imageBase64: string, mimeType: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -63,6 +71,34 @@ function runWorker(imageBase64: string, mimeType: string): Promise<string> {
   });
 }
 
+/**
+ * Lit une image locale en restant confiné dans les dossiers d'images servis.
+ * La vérification `relative(...).startsWith("..")` et le `realpath` sont dans
+ * la même fonction que `readFile` pour couvrir aussi les liens symboliques.
+ */
+async function readLocalWineImage(filename: string): Promise<Buffer | null> {
+  for (const root of WINE_IMAGE_ROOTS) {
+    const resolvedRoot = resolve(root);
+    const candidate = resolve(resolvedRoot, filename);
+    const rel = relative(resolvedRoot, candidate);
+    if (!rel || isAbsolute(rel) || rel.startsWith("..")) continue;
+
+    try {
+      await access(candidate);
+      const realRoot = await realpath(resolvedRoot);
+      const realCandidate = await realpath(candidate);
+      const realRel = relative(realRoot, realCandidate);
+      if (!realRel || isAbsolute(realRel) || realRel.startsWith("..")) continue;
+
+      return await readFile(realCandidate);
+    } catch {
+      continue;
+    }
+  }
+
+  return null;
+}
+
 // POST /api/wines/remove-background — détoure automatiquement l'image d'un vin
 // body JSON: { id: string, imageUrl: string }
 export async function POST(req: NextRequest) {
@@ -77,34 +113,45 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "id and imageUrl required" }, { status: 400 });
   }
 
+  // L'`id` sert à construire le nom du fichier de sortie : on n'accepte que
+  // l'identifiant d'un vin réellement présent en base.
+  const wine = await prisma.wine.findUnique({ where: { id }, select: { id: true } });
+  if (!wine) {
+    return NextResponse.json({ error: "Vin introuvable" }, { status: 404 });
+  }
+
+  const outputName = `${wine.id}-cutout.png`;
+  if (!isSafeWineImageFilename(outputName)) {
+    return NextResponse.json({ error: "Identifiant de vin invalide" }, { status: 400 });
+  }
+
   let imageBase64: string;
   let mimeType: string;
 
   try {
     if (imageUrl.startsWith("/")) {
-      const filename = imageUrl.split("/").pop()?.split("?")[0];
-      if (!filename) {
+      const filename = imageUrl.split("?")[0].split("/").pop();
+      if (!filename || !isSafeWineImageFilename(filename)) {
         return NextResponse.json({ error: "URL d'image locale invalide" }, { status: 400 });
       }
 
-      const filePath = await resolveServedWineImagePath(filename);
-      if (!filePath) {
+      const buffer = await readLocalWineImage(filename);
+      if (!buffer) {
         return NextResponse.json({ error: `Image introuvable sur le serveur: ${filename}` }, { status: 404 });
       }
 
-      const buffer = await readFile(filePath);
       imageBase64 = buffer.toString("base64");
-      mimeType = MIME_BY_EXT[extname(filePath).toLowerCase()] ?? "image/jpeg";
+      mimeType = MIME_BY_EXT[extname(filename).toLowerCase()] ?? "image/jpeg";
     } else {
-      const res = await fetch(imageUrl, { signal: AbortSignal.timeout(15_000) });
-      if (!res.ok) {
-        return NextResponse.json({ error: `Impossible de récupérer l'image (${res.status})` }, { status: 400 });
-      }
-      imageBase64 = Buffer.from(await res.arrayBuffer()).toString("base64");
-      mimeType = res.headers.get("content-type")?.split(";")[0] ?? "image/jpeg";
+      const image = await fetchRemoteImage(imageUrl);
+      imageBase64 = image.buffer.toString("base64");
+      mimeType = image.contentType;
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    if (err instanceof RemoteImageError) {
+      return NextResponse.json({ error: msg }, { status: 400 });
+    }
     return NextResponse.json({ error: `Erreur lors du chargement de l'image : ${msg}` }, { status: 400 });
   }
 
@@ -121,10 +168,16 @@ export async function POST(req: NextRequest) {
 
   try {
     const buffer = Buffer.from(base64Result, "base64");
-    const name = `${id}-cutout.png`;
+    const resolvedRoot = resolve(WINE_IMAGES_DIR);
+    const target = resolve(resolvedRoot, outputName);
+    const rel = relative(resolvedRoot, target);
+    if (!rel || isAbsolute(rel) || rel.startsWith("..")) {
+      return NextResponse.json({ error: "Nom de fichier invalide" }, { status: 400 });
+    }
+
     await mkdir(WINE_IMAGES_DIR, { recursive: true });
-    await writeFile(getWineImagePath(name), buffer);
-    return NextResponse.json({ url: getWineImageUrl(name) });
+    await writeFile(target, buffer);
+    return NextResponse.json({ url: getWineImageUrl(outputName) });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: `Erreur lors de la sauvegarde : ${msg}` }, { status: 500 });

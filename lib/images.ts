@@ -1,20 +1,33 @@
 import { mkdir, writeFile } from "fs/promises";
-import { WINE_IMAGES_DIR, getWineImagePath, getWineImageUrl } from "@/lib/wine-images";
+import { isAbsolute, relative, resolve } from "path";
+import { fetchRemoteImage } from "@/lib/remote-image";
+import { WINE_IMAGES_DIR, getWineImageUrl, isSafeWineImageFilename } from "@/lib/wine-images";
 
+/**
+ * Télécharge une image externe dans `public/wines`.
+ *
+ * L'URL passe par `fetchRemoteImage` (allowlist de schémas, refus des hôtes
+ * internes, redirections revalidées, taille bornée) et le nom de fichier est
+ * confiné dans `WINE_IMAGES_DIR` : une URL ou un `wineId` malveillant ne peut
+ * donc ni atteindre le réseau interne ni écrire hors du dossier d'images.
+ */
 export async function downloadExternalImage(imageUrl: string, wineId: string): Promise<string> {
   if (!imageUrl || !imageUrl.startsWith("http")) return imageUrl;
 
   try {
-    const res = await fetch(imageUrl, {
-      headers: { "User-Agent": "Mozilla/5.0 (compatible; MyCellar/1.0)" },
-    });
-    if (!res.ok) return imageUrl;
+    const image = await fetchRemoteImage(imageUrl);
 
-    const contentType = res.headers.get("content-type") ?? "";
-    const ext = contentType.includes("png") ? "png" : "jpg";
+    const ext = image.contentType.includes("png") ? "png" : "jpg";
     const filename = `${wineId}.${ext}`;
+    if (!isSafeWineImageFilename(filename)) return imageUrl;
+
+    const resolvedRoot = resolve(WINE_IMAGES_DIR);
+    const target = resolve(resolvedRoot, filename);
+    const rel = relative(resolvedRoot, target);
+    if (!rel || isAbsolute(rel) || rel.startsWith("..")) return imageUrl;
+
     await mkdir(WINE_IMAGES_DIR, { recursive: true });
-    await writeFile(getWineImagePath(filename), Buffer.from(await res.arrayBuffer()));
+    await writeFile(target, image.buffer);
 
     return getWineImageUrl(filename);
   } catch {

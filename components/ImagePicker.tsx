@@ -17,6 +17,41 @@ const SEARCH_LINKS = [
   { label: "Google Images", url: (q: string) => `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(q + " bouteille vin")}` },
 ];
 
+const ALLOWED_PREVIEW_PROTOCOLS = new Set(["http:", "https:", "blob:"]);
+
+/**
+ * N'accepte que les URL d'image attendues : `http(s):`, `blob:` ou
+ * `data:image/...`. Les autres schémas (`javascript:`, `file:`, …) sont
+ * refusés, puis l'URL est encodée pour rester un simple attribut `src`.
+ */
+function sanitizeImageUrl(raw: string, base?: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed, base);
+  } catch {
+    return null;
+  }
+
+  const isAllowedImageData = parsed.protocol === "data:" && /^data:image\//i.test(trimmed);
+  if (!ALLOWED_PREVIEW_PROTOCOLS.has(parsed.protocol) && !isAllowedImageData) {
+    return null;
+  }
+
+  return encodeURI(trimmed);
+}
+
+/** Encodage défensif à l'affichage (une URL déjà validée ne doit pas changer). */
+function encodePreview(preview: string): string | undefined {
+  try {
+    return encodeURI(preview);
+  } catch {
+    return undefined;
+  }
+}
+
 export default function ImagePicker({ wineId, wineName, currentImage, onSelect }: Props) {
   const [pasteUrl, setPasteUrl] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -30,9 +65,14 @@ export default function ImagePicker({ wineId, wineName, currentImage, onSelect }
   function applyUrl() {
     const url = pasteUrl.trim();
     if (!url) return;
+    const safeUrl = sanitizeImageUrl(url, window.location.origin);
+    if (!safeUrl) {
+      setUrlError(true);
+      return;
+    }
     setUrlError(false);
-    setPreview(url);
-    onSelect(url);
+    setPreview(safeUrl);
+    onSelect(safeUrl);
     setPasteUrl("");
   }
 
@@ -89,7 +129,7 @@ export default function ImagePicker({ wineId, wineName, currentImage, onSelect }
           {preview ? (
             // eslint-disable-next-line @next/next/no-img-element -- local blob/URL preview, not a remote asset
             <img
-              src={preview}
+              src={encodePreview(preview)}
               alt={`Bouteille ${wineName}`}
               className="h-full w-full object-contain drop-shadow-[0_6px_10px_rgba(43,9,18,0.22)]"
               onError={() => { setPreview(null); setUrlError(true); }}

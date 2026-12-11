@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { writeFile, mkdir } from "fs/promises";
-import { getWineImagePath, WINE_IMAGES_DIR } from "@/lib/wine-images";
+import { isAbsolute, relative, resolve } from "path";
+import { WINE_IMAGES_DIR } from "@/lib/wine-images";
 
 export async function POST(req: NextRequest) {
   let body: { images?: Record<string, string> };
@@ -23,7 +24,16 @@ export async function POST(req: NextRequest) {
   await Promise.all(
     Object.entries(images).map(async ([filename, b64]) => {
       try {
-        await writeFile(getWineImagePath(filename), Buffer.from(b64, "base64"));
+        // Un import peut cibler un sous-dossier existant, mais jamais sortir
+        // de `public/wines` (le `writeFile` échouera sur un dossier absent).
+        const resolvedRoot = resolve(WINE_IMAGES_DIR);
+        const target = resolve(resolvedRoot, filename);
+        const rel = relative(resolvedRoot, target);
+        if (!rel || isAbsolute(rel) || rel.startsWith("..")) {
+          throw new Error("chemin hors du dossier d'images");
+        }
+
+        await writeFile(target, Buffer.from(b64, "base64"));
         count++;
       } catch (err) {
         errors.push(`${filename}: ${err instanceof Error ? err.message : String(err)}`);
