@@ -1,0 +1,61 @@
+name: Dependabot auto-merge
+
+# Active l'auto-merge (squash) sur les PR Dependabot dès que la CI est verte.
+#
+# On passe par workflow_run plutôt que pull_request_target : le jeton en écriture
+# n'est disponible qu'une fois la CI du code non fiable terminée avec succès, et
+# on vérifie que le commit testé est toujours la tête de la PR avant de merger.
+
+on:
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    if: >
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Merge la PR Dependabot si la CI est verte
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+
+          case "$HEAD_BRANCH" in
+            dependabot/*) ;;
+            *)
+              echo "Branche non-Dependabot ($HEAD_BRANCH) — rien à faire."
+              exit 0
+              ;;
+          esac
+
+          # Retrouve la PR ouverte dont la tête est exactement le commit testé.
+          pr_json=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" \
+            | jq --arg sha "$HEAD_SHA" '[.[] | select(
+                .state == "open" and
+                .base.ref == "main" and
+                .head.sha == $sha and
+                (.user.login == "dependabot[bot]" or .user.login == "app/dependabot")
+              )][0]')
+
+          if [ -z "$pr_json" ] || [ "$pr_json" = "null" ]; then
+            echo "Aucune PR Dependabot ouverte pour $HEAD_SHA — rien à merger."
+            exit 0
+          fi
+
+          pr_number=$(jq -r '.number' <<<"$pr_json")
+          echo "CI verte sur la PR Dependabot #$pr_number — activation de l'auto-merge (squash)."
+          gh pr merge "$pr_number" --repo "$REPO" --squash --auto
