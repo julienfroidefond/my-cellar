@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { NextRequest } from "next/server";
 
-import { proxy } from "@/proxy";
+import { config, proxy } from "@/proxy";
 import { hashApiToken } from "@/lib/api-token";
 import { prisma } from "@/lib/db";
 
 import { resetDatabase } from "./reset-db";
+
+const MATCHER = new RegExp(`^${config.matcher[0]}$`);
 
 const BASE = "http://localhost";
 
@@ -55,5 +57,16 @@ describe("proxy (middleware d'authentification)", () => {
     const res = await proxy(request("/wines"));
     expect(res.status).toBe(307);
     expect(res.headers.get("location")).toBe(`${BASE}/login`);
+  });
+
+  it("laisse les images publiques hors du proxy d'authentification", () => {
+    expect(config.matcher[0].startsWith("/")).toBe(true);
+    expect(MATCHER.test("/cave/bottle-front.png")).toBe(false);
+    expect(MATCHER.test("/cave/bottle-white-back.png")).toBe(false);
+    expect(MATCHER.test("/wines/bouteille.png")).toBe(false);
+    expect(MATCHER.test("/icons/icon-192.png")).toBe(false);
+    // Les pages de l'application restent protégées.
+    expect(MATCHER.test("/cave")).toBe(true);
+    expect(MATCHER.test("/wines")).toBe(true);
   });
 });
