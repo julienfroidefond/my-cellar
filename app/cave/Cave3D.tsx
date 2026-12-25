@@ -121,9 +121,13 @@ function contentSpan(scenes: { levels: ReturnType<typeof slotsForRack> }[], dept
   };
 }
 
+// Le suffixe force un nouveau téléchargement des PNG déjà mis en cache par un
+// navigateur ou le CDN avant que les images soient servies sans redirection.
+const BOTTLE_IMAGE_VERSION = "?v=2";
+
 function bottleImage(wine: WineRef | null, dim: boolean) {
-  if (wine?.color === "blanc") return dim ? "/cave/bottle-white-back.png" : "/cave/bottle-white-front.png";
-  return dim ? "/cave/bottle-back.png" : "/cave/bottle-front.png";
+  if (wine?.color === "blanc") return (dim ? "/cave/bottle-white-back.png" : "/cave/bottle-white-front.png") + BOTTLE_IMAGE_VERSION;
+  return (dim ? "/cave/bottle-back.png" : "/cave/bottle-front.png") + BOTTLE_IMAGE_VERSION;
 }
 
 function IsometricBottle({ wine, x, y, dim, selected, onSelect, onEmptyClick }: {
