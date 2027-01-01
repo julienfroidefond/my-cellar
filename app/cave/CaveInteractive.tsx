@@ -12,7 +12,7 @@ import { SlotPickerModal } from "./SlotPickerModal";
 import { BOTTLE, DEPTH_DEFAULT, DEPTH_MAX, DEPTH_MIN } from "./constants";
 import { Cave3D } from "./Cave3D";
 import { CellarDesigner } from "./CellarDesigner";
-import { EmptySlotHud } from "./CaveNav";
+import { EmptySlotHud, type DepthAvailability } from "./CaveNav";
 import {
   decodeSlotIndex,
   describeSlot,
@@ -61,6 +61,14 @@ const ARROW_DIRECTIONS: Record<string, Direction> = {
   ArrowLeft: "left",
   ArrowRight: "right",
 };
+
+/** Flèches simples : étagères et colonnes ; Maj + flèche haut/bas : profondeur. */
+function directionForKey(key: string, shiftKey: boolean): Direction | null {
+  if (key === "ArrowUp") return shiftKey ? "back" : "up";
+  if (key === "ArrowDown") return shiftKey ? "front" : "down";
+  if (shiftKey) return null;
+  return ARROW_DIRECTIONS[key] ?? null;
+}
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -131,6 +139,22 @@ export default function CaveInteractive({ racks, unracked }: { racks: RackData[]
   );
   const selected = focused?.wine ?? null;
 
+  const focusedPos = useMemo(() => {
+    if (!focusedSlot) return null;
+    const rack = racks.find((entry) => entry.id === focusedSlot.rackId);
+    return rack ? decodeSlotIndex(rack.config, focusedSlot.slotIndex) : null;
+  }, [focusedSlot, racks]);
+
+  // Contrôle de profondeur affiché dès que le casier courant a une rangée arrière ;
+  // chaque bouton n'est actif que si la rangée existe sur l'étagère active.
+  const depthAvailability = useMemo<DepthAvailability | null>(() => {
+    if (!focused || !focusedPos) return null;
+    const { levels } = focused.rack.config;
+    if (!levels.some((level) => level.back > 0)) return null;
+    const level = levels[focusedPos.levelIndex];
+    return level ? { front: level.front > 0, back: level.back > 0 } : null;
+  }, [focused, focusedPos]);
+
   function refresh() { startTransition(() => router.refresh()); }
 
   function openWine(wine: WineRef) {
@@ -172,7 +196,7 @@ export default function CaveInteractive({ racks, unracked }: { racks: RackData[]
     if (!focusedSlot) return;
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-      const direction = ARROW_DIRECTIONS[event.key];
+      const direction = directionForKey(event.key, event.shiftKey);
       if (!direction) return;
       if (isEditableTarget(event.target)) return;
       if (pending || document.querySelector('[data-subview="true"]')) return;
@@ -539,6 +563,8 @@ export default function CaveInteractive({ racks, unracked }: { racks: RackData[]
           onUnrack={confirmUnrack}
           onRemove={confirmRemove}
           onNavigate={navigate}
+          side={focusedPos?.side ?? null}
+          depth={depthAvailability}
         />
       )}
 
@@ -547,6 +573,8 @@ export default function CaveInteractive({ racks, unracked }: { racks: RackData[]
           label={`Casier ${focused.rack.name} · ${describeSlot(focused.rack, focusedSlot.slotIndex)}`}
           onMove={navigate}
           onClose={clearNavigation}
+          side={focusedPos?.side ?? null}
+          depth={depthAvailability}
         />
       )}
 

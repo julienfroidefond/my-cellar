@@ -9,7 +9,7 @@ import { BOTTLE, BOTTLE_FALLBACK } from "./constants";
 import { StarRatingInput } from "@/components/StarRating";
 import { MATURITY_PHASES } from "@/lib/maturity-phase";
 import { REMOVAL_REASON_LABELS, SELECTABLE_REMOVAL_REASONS } from "@/lib/history";
-import { DirectionPad } from "./CaveNav";
+import { DirectionPad, type DepthAvailability, type DepthSide } from "./CaveNav";
 import type { Direction } from "./navigation";
 import type { WineRef } from "./types";
 
@@ -25,6 +25,8 @@ export function WineDetailModal({
   onUnrack,
   onRemove,
   onNavigate,
+  side,
+  depth,
 }: {
   wine: WineRef;
   pending: "drink" | "unrack" | "remove" | null;
@@ -33,6 +35,8 @@ export function WineDetailModal({
   onUnrack: () => void;
   onRemove: (payload: RemovalPayload) => void;
   onNavigate: (direction: Direction) => void;
+  side: DepthSide | null;
+  depth: DepthAvailability | null;
 }) {
   const c = BOTTLE[wine.color ?? ""] ?? BOTTLE_FALLBACK;
   const phaseMeta = wine.maturityPhase
@@ -69,8 +73,8 @@ export function WineDetailModal({
       <div className="overlay-plain" onClick={onClose} aria-hidden="true" />
       <div className="relative z-[var(--z-modal)] flex max-h-full w-full flex-col items-center gap-2 sm:max-w-md">
         {!inSubview && (
-          <div className="hidden max-sm:flex shrink-0 [@media(pointer:coarse)]:flex">
-            <DirectionPad onMove={onNavigate} disabled={!!pending} />
+          <div className="flex shrink-0 justify-center">
+            <DirectionPad onMove={onNavigate} disabled={!!pending} side={side} depth={depth} />
           </div>
         )}
         <div
