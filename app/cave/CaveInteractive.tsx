@@ -13,6 +13,7 @@ import { BOTTLE, DEPTH_DEFAULT, DEPTH_MAX, DEPTH_MIN } from "./constants";
 import { Cave3D } from "./Cave3D";
 import { CellarDesigner } from "./CellarDesigner";
 import { EmptySlotHud, type DepthAvailability } from "./CaveNav";
+import { swipeDirection } from "./swipe";
 import {
   decodeSlotIndex,
   describeSlot,
@@ -209,6 +210,90 @@ export default function CaveInteractive({ racks, unracked }: { racks: RackData[]
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+  }, [focusedSlot, racks, pending, revealSlot]);
+
+  // Balayage tactile : tant qu'un emplacement est actif, un swipe horizontal
+  // change de colonne et un swipe vertical d'étagère. Dans une feuille modale
+  // défilable, le geste vertical reste réservé à son défilement.
+  useEffect(() => {
+    if (!focusedSlot) return;
+    const currentFocus = focusedSlot;
+    let gesture: {
+      identifier: number;
+      startX: number;
+      startY: number;
+      axis: "x" | "y" | "scroll" | null;
+      allowVertical: boolean;
+    } | null = null;
+
+    function reset() {
+      gesture = null;
+    }
+
+    function onTouchStart(event: TouchEvent) {
+      reset();
+      if (event.touches.length !== 1) return;
+      if (pending || document.querySelector('[data-subview="true"]')) return;
+      if (isEditableTarget(event.target)) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const sheet = target?.closest("[data-cave-sheet]") ?? null;
+      const sheetScrollable = sheet instanceof HTMLElement && sheet.scrollHeight > sheet.clientHeight + 1;
+      const inOverlayControls = Boolean(target?.closest("[data-cave-hud], [data-cave-nav]"));
+      const touch = event.touches[0];
+      gesture = {
+        identifier: touch.identifier,
+        startX: touch.clientX,
+        startY: touch.clientY,
+        axis: null,
+        allowVertical: !inOverlayControls && !sheetScrollable,
+      };
+    }
+
+    function onTouchMove(event: TouchEvent) {
+      if (!gesture) return;
+      if (event.touches.length !== 1) {
+        reset();
+        return;
+      }
+      const touch = Array.from(event.touches).find((item) => item.identifier === gesture!.identifier);
+      if (!touch) return;
+      const dx = touch.clientX - gesture.startX;
+      const dy = touch.clientY - gesture.startY;
+      if (!gesture.axis) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
+        if (Math.abs(dx) >= Math.abs(dy)) gesture.axis = "x";
+        else gesture.axis = gesture.allowVertical ? "y" : "scroll";
+      }
+      if (gesture.axis === "x" || gesture.axis === "y") event.preventDefault();
+    }
+
+    function onTouchEnd(event: TouchEvent) {
+      if (!gesture) return;
+      const current = gesture;
+      reset();
+      if (current.axis !== "x" && current.axis !== "y") return;
+      const touch = Array.from(event.changedTouches).find((item) => item.identifier === current.identifier);
+      if (!touch) return;
+      const direction = swipeDirection(touch.clientX - current.startX, touch.clientY - current.startY);
+      if (!direction) return;
+      event.preventDefault();
+      const next = moveFocus(racks, currentFocus, direction);
+      if (!next) return;
+      revealSlot(next);
+      setPending(null);
+      setFocusedSlot(next);
+    }
+
+    window.addEventListener("touchstart", onTouchStart, { passive: true });
+    window.addEventListener("touchmove", onTouchMove, { passive: false });
+    window.addEventListener("touchend", onTouchEnd, { passive: false });
+    window.addEventListener("touchcancel", reset);
+    return () => {
+      window.removeEventListener("touchstart", onTouchStart);
+      window.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("touchcancel", reset);
+    };
   }, [focusedSlot, racks, pending, revealSlot]);
 
   // Recentre la vue sur l'emplacement actif dès qu'il change (ou change de vue).
