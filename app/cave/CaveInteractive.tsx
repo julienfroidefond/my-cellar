@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
 import type { CSSProperties } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -12,6 +12,16 @@ import { SlotPickerModal } from "./SlotPickerModal";
 import { BOTTLE, DEPTH_DEFAULT, DEPTH_MAX, DEPTH_MIN } from "./constants";
 import { Cave3D } from "./Cave3D";
 import { CellarDesigner } from "./CellarDesigner";
+import { EmptySlotHud } from "./CaveNav";
+import {
+  decodeSlotIndex,
+  describeSlot,
+  moveFocus,
+  resolveSlot,
+  slotRefForWine,
+  type Direction,
+  type SlotRef,
+} from "./navigation";
 
 // Re-export types so page.tsx can keep its current import path
 export type { WineRef, LevelConfig, RackConfig, RackData } from "./types";
@@ -45,11 +55,66 @@ function buildLevels(slotMap: (WineRef | null)[], config: RackData["config"]) {
 
 type TargetSlot = { rackId: string; rackName: string; slotIndex: number; numCols: number; config: RackConfig };
 
+const ARROW_DIRECTIONS: Record<string, Direction> = {
+  ArrowUp: "up",
+  ArrowDown: "down",
+  ArrowLeft: "left",
+  ArrowRight: "right",
+};
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  return target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT";
+}
+
+function findSlotElement(key: string): Element | null {
+  const nodes = document.querySelectorAll("[data-slot-key]");
+  for (const node of nodes) {
+    if (node.getAttribute("data-slot-key") === key) return node;
+  }
+  return null;
+}
+
+/**
+ * Fait défiler la page pour placer l'emplacement actif au centre de la zone
+ * encore visible au-dessus de la feuille modale (mobile) ou du bandeau vide.
+ */
+function centerSlotInView(key: string) {
+  const target = findSlotElement(key);
+  if (!target) return;
+  const rect = target.getBoundingClientRect();
+
+  let bandTop = 0;
+  let bandBottom = window.innerHeight;
+  const isMobile = window.matchMedia("(max-width: 639px)").matches;
+  if (isMobile) {
+    const header = document.querySelector("header");
+    if (header) bandTop = Math.max(0, header.getBoundingClientRect().bottom);
+    const sheet = document.querySelector("[data-cave-sheet]");
+    const hud = document.querySelector("[data-cave-hud]");
+    const nav = document.querySelector("[data-cave-nav]");
+    let limit = window.innerHeight;
+    for (const node of [sheet, hud, nav]) {
+      if (!node) continue;
+      limit = Math.min(limit, node.getBoundingClientRect().top);
+    }
+    bandBottom = Math.max(bandTop + 80, limit - 10);
+    bandTop += 8;
+  }
+
+  const targetY = (bandTop + bandBottom) / 2;
+  const delta = rect.top + rect.height / 2 - targetY;
+  if (Math.abs(delta) <= 1) return;
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  window.scrollBy({ top: delta, behavior: reduceMotion ? "auto" : "smooth" });
+}
+
 export default function CaveInteractive({ racks, unracked }: { racks: RackData[]; unracked: WineRef[] }) {
   const router = useRouter();
   const [, startTransition] = useTransition();
   const [placing, setPlacing] = useState<WineRef | null>(null);
-  const [selected, setSelected] = useState<WineRef | null>(null);
+  const [focusedSlot, setFocusedSlot] = useState<SlotRef | null>(null);
   const [pending, setPending] = useState<"drink" | "unrack" | "remove" | null>(null);
   const [showLabels, setShowLabels] = useState(false);
   const [showFront, setShowFront] = useState(true);
@@ -60,7 +125,81 @@ export default function CaveInteractive({ racks, unracked }: { racks: RackData[]
   const [designOpen, setDesignOpen] = useState(false);
   const [designTarget, setDesignTarget] = useState<string | null>(null);
 
+  const focused = useMemo(
+    () => (focusedSlot ? resolveSlot(racks, focusedSlot) : null),
+    [focusedSlot, racks],
+  );
+  const selected = focused?.wine ?? null;
+
   function refresh() { startTransition(() => router.refresh()); }
+
+  function openWine(wine: WineRef) {
+    const ref = slotRefForWine(racks, wine);
+    if (!ref) return;
+    setPending(null);
+    setFocusedSlot(ref);
+  }
+
+  // Si la navigation atteint une rangée masquée (avant/arrière), on la réaffiche
+  // pour que l'emplacement actif reste visible dans la vue.
+  const revealSlot = useCallback(
+    (next: SlotRef) => {
+      const rack = racks.find((entry) => entry.id === next.rackId);
+      const pos = rack ? decodeSlotIndex(rack.config, next.slotIndex) : null;
+      if (pos?.side === "arrière") setShowBack(true);
+      else if (pos?.side === "avant") setShowFront(true);
+    },
+    [racks],
+  );
+
+  function navigate(direction: Direction) {
+    if (!focusedSlot) return;
+    const next = moveFocus(racks, focusedSlot, direction);
+    if (!next) return;
+    revealSlot(next);
+    setPending(null);
+    setFocusedSlot(next);
+  }
+
+  function clearNavigation() {
+    setPending(null);
+    setFocusedSlot(null);
+  }
+
+  // Flèches du clavier : navigation tant qu'un emplacement est actif, sauf
+  // pendant la saisie d'un formulaire ou dans les sous-vues de la modale.
+  useEffect(() => {
+    if (!focusedSlot) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      const direction = ARROW_DIRECTIONS[event.key];
+      if (!direction) return;
+      if (isEditableTarget(event.target)) return;
+      if (pending || document.querySelector('[data-subview="true"]')) return;
+      const next = moveFocus(racks, focusedSlot!, direction);
+      if (!next) return;
+      event.preventDefault();
+      revealSlot(next);
+      setPending(null);
+      setFocusedSlot(next);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [focusedSlot, racks, pending, revealSlot]);
+
+  // Recentre la vue sur l'emplacement actif dès qu'il change (ou change de vue).
+  useEffect(() => {
+    if (!focusedSlot) return;
+    const key = `${focusedSlot.rackId}:${focusedSlot.slotIndex}`;
+    let secondFrame = 0;
+    const firstFrame = requestAnimationFrame(() => {
+      secondFrame = requestAnimationFrame(() => centerSlotInView(key));
+    });
+    return () => {
+      cancelAnimationFrame(firstFrame);
+      cancelAnimationFrame(secondFrame);
+    };
+  }, [focusedSlot, view]);
 
   async function confirmDrink(rating: number | null) {
     if (!selected) return;
@@ -70,14 +209,14 @@ export default function CaveInteractive({ racks, unracked }: { racks: RackData[]
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ slotId: selected.id, rating }),
     });
-    setSelected(null); setPending(null); refresh();
+    clearNavigation(); refresh();
   }
 
   async function confirmUnrack() {
     if (!selected) return;
     setPending("unrack");
     await fetch(`/api/wines/${selected.id}/unrack`, { method: "POST" });
-    setSelected(null); setPending(null); refresh();
+    clearNavigation(); refresh();
   }
 
   async function confirmRemove(payload: RemovalPayload) {
@@ -88,7 +227,7 @@ export default function CaveInteractive({ racks, unracked }: { racks: RackData[]
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...payload, slotId: selected.rackId ? selected.id : null }),
     });
-    setSelected(null); setPending(null); refresh();
+    clearNavigation(); refresh();
   }
 
   async function placeWine(wine: WineRef, rackId: string, slotIndex: number, numCols: number) {
@@ -237,10 +376,11 @@ export default function CaveInteractive({ racks, unracked }: { racks: RackData[]
             <Cave3D
               racks={racks}
               selectedId={selected?.id ?? null}
+              focusedSlot={focusedSlot}
               showFront={showFront}
               showBack={showBack}
               depth={depth}
-              onSelect={(wine) => { setSelected(wine); setPending(null); }}
+              onSelect={openWine}
               onEmptyClick={(placing || unracked.length > 0) ? (rack, slotIndex) => {
                 if (placing) placeWine(placing, rack.id, slotIndex, rack.numCols);
                 else setTargetSlot({ rackId: rack.id, rackName: rack.name, slotIndex, numCols: rack.numCols, config: rack.config });
@@ -304,11 +444,13 @@ export default function CaveInteractive({ racks, unracked }: { racks: RackData[]
                       {levels.map((lv, i) => (
                         <ShelfLevel
                           key={i}
+                          rackId={rack.id}
                           frontSlots={lv.frontSlots}
                           backSlots={lv.backSlots}
                           label={`Étagère ${levels.length - i}`}
-                          onSelect={(w) => { setSelected(w); setPending(null); }}
+                          onSelect={openWine}
                           selectedId={selected?.id ?? null}
+                          focusedSlotIndex={focusedSlot?.rackId === rack.id ? focusedSlot.slotIndex : null}
                           onEmptyClick={handleEmpty}
                           labelMode={showLabels}
                           showFront={showFront}
@@ -387,14 +529,24 @@ export default function CaveInteractive({ racks, unracked }: { racks: RackData[]
       </div>
 
       {/* Modals */}
-      {selected && (
+      {selected && focusedSlot && (
         <WineDetailModal
+          key={selected.id}
           wine={selected}
           pending={pending}
-          onClose={() => setSelected(null)}
+          onClose={clearNavigation}
           onDrink={confirmDrink}
           onUnrack={confirmUnrack}
           onRemove={confirmRemove}
+          onNavigate={navigate}
+        />
+      )}
+
+      {focused && !focused.wine && focusedSlot && (
+        <EmptySlotHud
+          label={`Casier ${focused.rack.name} · ${describeSlot(focused.rack, focusedSlot.slotIndex)}`}
+          onMove={navigate}
+          onClose={clearNavigation}
         />
       )}
 
