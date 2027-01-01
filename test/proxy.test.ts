@@ -65,6 +65,10 @@ describe("proxy (middleware d'authentification)", () => {
     expect(MATCHER.test("/cave/bottle-white-back.png")).toBe(false);
     expect(MATCHER.test("/wines/bouteille.png")).toBe(false);
     expect(MATCHER.test("/icons/icon-192.png")).toBe(false);
+    // La spec OpenAPI et la page de doc sont publiques (découverte par un agent).
+    expect(MATCHER.test("/openapi.json")).toBe(false);
+    expect(MATCHER.test("/docs")).toBe(false);
+    expect(MATCHER.test("/docs/")).toBe(false);
     // Les pages de l'application restent protégées.
     expect(MATCHER.test("/cave")).toBe(true);
     expect(MATCHER.test("/wines")).toBe(true);
