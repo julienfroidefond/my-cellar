@@ -1,6 +1,7 @@
 "use client";
 
 import { DEPTH_DEFAULT, DEPTH_MAX } from "./constants";
+import type { SlotRef } from "./navigation";
 import type { RackData, WineRef } from "./types";
 
 type Slot = { wine: WineRef | null; slotIndex: number };
@@ -130,12 +131,14 @@ function bottleImage(wine: WineRef | null, dim: boolean) {
   return (dim ? "/cave/bottle-back.png" : "/cave/bottle-front.png") + BOTTLE_IMAGE_VERSION;
 }
 
-function IsometricBottle({ wine, x, y, dim, selected, onSelect, onEmptyClick }: {
+function IsometricBottle({ wine, x, y, dim, selected, focused, slotKey, onSelect, onEmptyClick }: {
   wine: WineRef | null;
   x: number;
   y: number;
   dim: boolean;
   selected: boolean;
+  focused: boolean;
+  slotKey: string;
   onSelect: (wine: WineRef) => void;
   onEmptyClick: (() => void) | null;
 }) {
@@ -155,7 +158,8 @@ function IsometricBottle({ wine, x, y, dim, selected, onSelect, onEmptyClick }: 
 
   if (!wine) {
     return (
-      <g>
+      <g data-slot-key={slotKey}>
+        {focused && <rect x={x + art.x - 5} y={y + art.y - 5} width={art.width + 10} height={art.height + 10} rx="14" fill="rgba(192,25,59,0.08)" stroke="var(--wine-red)" strokeWidth="3" strokeDasharray="7 5" pointerEvents="none" />}
         <image href={imageSrc} x={imageX} y={imageY} width={image.width} height={image.height} opacity="0.16" preserveAspectRatio="xMidYMid meet" pointerEvents="none" />
         {onEmptyClick && (
           <ellipse
@@ -174,8 +178,8 @@ function IsometricBottle({ wine, x, y, dim, selected, onSelect, onEmptyClick }: 
   const activate = () => onSelect(wine);
 
   return (
-    <g>
-      {selected && <rect x={x + art.x - 5} y={y + art.y - 5} width={art.width + 10} height={art.height + 10} rx="14" fill="none" stroke="var(--wine-red)" strokeWidth="3" pointerEvents="none" />}
+    <g data-slot-key={slotKey}>
+      {(selected || focused) && <rect x={x + art.x - 5} y={y + art.y - 5} width={art.width + 10} height={art.height + 10} rx="14" fill="none" stroke="var(--wine-red)" strokeWidth="3" pointerEvents="none" />}
       <image href={imageSrc} x={imageX} y={imageY} width={image.width} height={image.height} preserveAspectRatio="xMidYMid meet" pointerEvents="none" />
       <ellipse
         cx={hitCx} cy={hitCy} rx={hitRx} ry={hitRy} transform={hitTransform}
@@ -190,7 +194,7 @@ function IsometricBottle({ wine, x, y, dim, selected, onSelect, onEmptyClick }: 
   );
 }
 
-function Shelf({ level, index, totalLevels, rack, offsetY, depth, selectedId, showFront, showBack, onSelect, onEmptyClick }: {
+function Shelf({ level, index, totalLevels, rack, offsetY, depth, selectedId, focusedSlotIndex, showFront, showBack, onSelect, onEmptyClick }: {
   level: { front: Slot[]; back: Slot[] };
   index: number;
   totalLevels: number;
@@ -198,6 +202,7 @@ function Shelf({ level, index, totalLevels, rack, offsetY, depth, selectedId, sh
   offsetY: number;
   depth: number;
   selectedId: string | null;
+  focusedSlotIndex: number | null;
   showFront: boolean;
   showBack: boolean;
   onSelect: (wine: WineRef) => void;
@@ -211,18 +216,19 @@ function Shelf({ level, index, totalLevels, rack, offsetY, depth, selectedId, sh
   return (
     <g>
       {showBack && level.back.map(({ wine, slotIndex }, position) => (
-        <IsometricBottle key={slotIndex} wine={wine} x={slotX(position) + back.x} y={shelfY + back.y} dim selected={wine?.id === selectedId} onSelect={onSelect} onEmptyClick={onEmptyClick ? () => onEmptyClick(rack, slotIndex) : null} />
+        <IsometricBottle key={slotIndex} wine={wine} x={slotX(position) + back.x} y={shelfY + back.y} dim selected={wine?.id === selectedId} focused={focusedSlotIndex === slotIndex} slotKey={`${rack.id}:${slotIndex}`} onSelect={onSelect} onEmptyClick={onEmptyClick ? () => onEmptyClick(rack, slotIndex) : null} />
       ))}
       {showFront && level.front.map(({ wine, slotIndex }, position) => (
-        <IsometricBottle key={slotIndex} wine={wine} x={slotX(position)} y={shelfY - 4} dim={false} selected={wine?.id === selectedId} onSelect={onSelect} onEmptyClick={onEmptyClick ? () => onEmptyClick(rack, slotIndex) : null} />
+        <IsometricBottle key={slotIndex} wine={wine} x={slotX(position)} y={shelfY - 4} dim={false} selected={wine?.id === selectedId} focused={focusedSlotIndex === slotIndex} slotKey={`${rack.id}:${slotIndex}`} onSelect={onSelect} onEmptyClick={onEmptyClick ? () => onEmptyClick(rack, slotIndex) : null} />
       ))}
     </g>
   );
 }
 
-export function Cave3D({ racks, selectedId, showFront, showBack, depth = DEPTH_DEFAULT, onSelect, onEmptyClick }: {
+export function Cave3D({ racks, selectedId, focusedSlot = null, showFront, showBack, depth = DEPTH_DEFAULT, onSelect, onEmptyClick }: {
   racks: RackData[];
   selectedId: string | null;
+  focusedSlot?: SlotRef | null;
   showFront: boolean;
   showBack: boolean;
   depth?: number;
@@ -263,7 +269,8 @@ export function Cave3D({ racks, selectedId, showFront, showBack, depth = DEPTH_D
             <g key={rack.id} transform={`translate(${offsetX} 0)`} aria-label={`Casier ${rack.name}`}>
               {[...levels].reverse().map((level, reverseIndex) => {
                 const index = levels.length - 1 - reverseIndex;
-                return <Shelf key={index} level={level} index={index} totalLevels={levels.length} rack={rack} offsetY={offsetY} depth={depth} selectedId={selectedId} showFront={showFront} showBack={showBack} onSelect={onSelect} onEmptyClick={onEmptyClick} />;
+                const focusedSlotIndex = focusedSlot?.rackId === rack.id ? focusedSlot.slotIndex : null;
+                return <Shelf key={index} level={level} index={index} totalLevels={levels.length} rack={rack} offsetY={offsetY} depth={depth} selectedId={selectedId} focusedSlotIndex={focusedSlotIndex} showFront={showFront} showBack={showBack} onSelect={onSelect} onEmptyClick={onEmptyClick} />;
               })}
             </g>
           ))}
