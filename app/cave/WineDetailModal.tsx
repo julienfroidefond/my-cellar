@@ -66,7 +66,7 @@ export function WineDetailModal({
       aria-modal="true"
       aria-labelledby="wine-detail-title"
     >
-      <div className="overlay" onClick={onClose} aria-hidden="true" />
+      <div className="overlay-plain" onClick={onClose} aria-hidden="true" />
       <div className="relative z-[var(--z-modal)] flex max-h-full w-full flex-col items-center gap-2 sm:max-w-md">
         {!inSubview && (
           <div className="hidden max-sm:flex shrink-0 [@media(pointer:coarse)]:flex">
