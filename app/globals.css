@@ -658,6 +658,14 @@ p {
   backdrop-filter: blur(4px);
 }
 
+/* Variante sans flou : garde la cave lisible derrière la modale. */
+@utility overlay-plain {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  background: rgba(34, 9, 15, 0.42);
+}
+
 /* Fenêtre : feuille ancrée en bas sur mobile, centrée sur grand écran */
 @utility sheet {
   background: var(--surface);
