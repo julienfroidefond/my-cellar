@@ -17,6 +17,13 @@ const config = {
   ],
 };
 
+const twoDepthConfig = {
+  levels: [
+    { front: 3, back: 2 },
+    { front: 3, back: 2 },
+  ],
+};
+
 function wine(overrides: Partial<WineRef>): WineRef {
   return {
     id: "slot-wine",
@@ -50,6 +57,14 @@ const rack: RackData = {
   wines: [wine({ id: "wine-slot", rackRow: 0, rackCol: 0 })],
 };
 
+const twoDepthRack: RackData = {
+  id: "rack-1",
+  name: "A",
+  config: twoDepthConfig,
+  numCols: 3,
+  wines: [],
+};
+
 describe("navigation dans un casier", () => {
   it("décode les emplacements dans l'ordre étagère avant puis arrière", () => {
     expect(decodeSlotIndex(config, 0)).toMatchObject({ levelIndex: 0, side: "avant", col: 0 });
@@ -71,15 +86,29 @@ describe("navigation dans un casier", () => {
     expect(moveFocus([rack], { rackId: "rack-1", slotIndex: 4 }, "right")).toBeNull();
   });
 
-  it("monte et descend entre les rangées du plan, en bornant la colonne", () => {
-    // Avant étagère du haut → arrière de la même étagère.
-    expect(moveFocus([rack], { rackId: "rack-1", slotIndex: 1 }, "up")).toEqual({ rackId: "rack-1", slotIndex: 4 });
-    // Arrière étagère du haut → avant de la même étagère.
-    expect(moveFocus([rack], { rackId: "rack-1", slotIndex: 4 }, "down")).toEqual({ rackId: "rack-1", slotIndex: 1 });
+  it("change de rangée avant/arrière sans changer d'étagère", () => {
+    // Avant colonne 1 → arrière colonne 1.
+    expect(moveFocus([rack], { rackId: "rack-1", slotIndex: 1 }, "back")).toEqual({ rackId: "rack-1", slotIndex: 4 });
+    // Retour vers l'avant, même colonne.
+    expect(moveFocus([rack], { rackId: "rack-1", slotIndex: 4 }, "front")).toEqual({ rackId: "rack-1", slotIndex: 1 });
+    // Rangée arrière plus courte : la colonne est bornée.
+    expect(moveFocus([rack], { rackId: "rack-1", slotIndex: 2 }, "back")).toEqual({ rackId: "rack-1", slotIndex: 4 });
+    // Déjà sur la rangée demandée ou rangée absente.
+    expect(moveFocus([rack], { rackId: "rack-1", slotIndex: 4 }, "back")).toBeNull();
+    expect(moveFocus([rack], { rackId: "rack-1", slotIndex: 0 }, "front")).toBeNull();
+    expect(moveFocus([rack], { rackId: "rack-1", slotIndex: 6 }, "back")).toBeNull();
+  });
+
+  it("monte et descend entre les étagères à profondeur égale", () => {
     // Avant étagère du haut → avant étagère du bas (colonne 1).
     expect(moveFocus([rack], { rackId: "rack-1", slotIndex: 1 }, "down")).toEqual({ rackId: "rack-1", slotIndex: 6 });
     // Avant étagère du bas, colonne 3 → rangée au-dessus plus courte (colonne 2).
     expect(moveFocus([rack], { rackId: "rack-1", slotIndex: 8 }, "up")).toEqual({ rackId: "rack-1", slotIndex: 2 });
+    // La profondeur est conservée quand elle existe sur l'étagère voisine.
+    expect(moveFocus([twoDepthRack], { rackId: "rack-1", slotIndex: 3 }, "down")).toEqual({ rackId: "rack-1", slotIndex: 8 });
+    expect(moveFocus([twoDepthRack], { rackId: "rack-1", slotIndex: 8 }, "up")).toEqual({ rackId: "rack-1", slotIndex: 3 });
+    // Sans rangée arrière sur l'étagère voisine, bascule sur la rangée disponible.
+    expect(moveFocus([rack], { rackId: "rack-1", slotIndex: 4 }, "down")).toEqual({ rackId: "rack-1", slotIndex: 6 });
     // Bords haut et bas.
     expect(moveFocus([rack], { rackId: "rack-1", slotIndex: 3 }, "up")).toBeNull();
     expect(moveFocus([rack], { rackId: "rack-1", slotIndex: 5 }, "down")).toBeNull();

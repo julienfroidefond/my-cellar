@@ -1,25 +1,10 @@
 import { encodeSlot, slotLabel, type RackConfig, type SlotPosition } from "@/lib/rack-configs";
 import type { RackData, WineRef } from "./types";
 
-export type Direction = "up" | "down" | "left" | "right";
+export type Direction = "up" | "down" | "left" | "right" | "front" | "back";
 
 /** Emplacement physique désigné par son casier et son index linéaire (étagère + rangée + colonne). */
 export type SlotRef = { rackId: string; slotIndex: number };
-
-type Row = { levelIndex: number; side: "avant" | "arrière"; count: number };
-
-/**
- * Rangées d'un casier dans l'ordre visuel du plan (de haut en bas) :
- * pour chaque étagère, la rangée arrière puis la rangée avant.
- */
-function rowsForConfig(config: RackConfig): Row[] {
-  const rows: Row[] = [];
-  config.levels.forEach(({ front, back }, levelIndex) => {
-    if (back > 0) rows.push({ levelIndex, side: "arrière", count: back });
-    if (front > 0) rows.push({ levelIndex, side: "avant", count: front });
-  });
-  return rows;
-}
 
 /** Convertit un index linéaire d'emplacement en position lisible (étagère, rangée, colonne). */
 export function decodeSlotIndex(config: RackConfig, slotIndex: number): SlotPosition | null {
@@ -79,6 +64,8 @@ export function resolveSlot(racks: RackData[], ref: SlotRef): { rack: RackData; 
 /**
  * Emplacement voisin dans la direction demandée, dans le même casier.
  * Les emplacements vides sont des cibles valides ; aux bords, la sélection ne bouge pas.
+ * Haut/bas changent d'étagère en conservant la profondeur ; avant/arrière changent
+ * de rangée sur la même étagère.
  */
 export function moveFocus(racks: RackData[], current: SlotRef, direction: Direction): SlotRef | null {
   const rack = racks.find((entry) => entry.id === current.rackId);
@@ -95,18 +82,39 @@ export function moveFocus(racks: RackData[], current: SlotRef, direction: Direct
     };
   }
 
-  const rows = rowsForConfig(rack.config);
-  const rowIndex = rows.findIndex((row) => row.levelIndex === pos.levelIndex && row.side === pos.side);
-  if (rowIndex === -1) return null;
-  const targetRow = rows[rowIndex + (direction === "up" ? -1 : 1)];
-  if (!targetRow) return null;
-  // Les rangées peuvent avoir des largeurs différentes : on garde la colonne
-  // la plus proche disponible sur la rangée cible.
-  const col = Math.min(pos.col, targetRow.count - 1);
-  return {
-    rackId: rack.id,
-    slotIndex: encodeSlot(rack.config, targetRow.levelIndex, targetRow.side, col),
-  };
+  if (direction === "front" || direction === "back") {
+    const side = direction === "front" ? "avant" : "arrière";
+    if (pos.side === side) return null;
+    const level = rack.config.levels[pos.levelIndex];
+    const count = side === "avant" ? level.front : level.back;
+    if (count <= 0) return null;
+    // Les rangées avant et arrière peuvent avoir des largeurs différentes :
+    // on garde la colonne la plus proche disponible sur la rangée cible.
+    const col = Math.min(pos.col, count - 1);
+    return {
+      rackId: rack.id,
+      slotIndex: encodeSlot(rack.config, pos.levelIndex, side, col),
+    };
+  }
+
+  // Haut/bas : étagère voisine, en restant sur la même profondeur quand elle
+  // existe (sinon on bascule sur la profondeur disponible de cette étagère).
+  const step = direction === "up" ? -1 : 1;
+  for (let levelIndex = pos.levelIndex + step; levelIndex >= 0 && levelIndex < rack.config.levels.length; levelIndex += step) {
+    const level = rack.config.levels[levelIndex];
+    const sameSideCount = pos.side === "avant" ? level.front : level.back;
+    const otherSide = pos.side === "avant" ? "arrière" : "avant";
+    const otherSideCount = pos.side === "avant" ? level.back : level.front;
+    const side = sameSideCount > 0 ? pos.side : otherSide;
+    const count = sameSideCount > 0 ? sameSideCount : otherSideCount;
+    if (count <= 0) continue;
+    const col = Math.min(pos.col, count - 1);
+    return {
+      rackId: rack.id,
+      slotIndex: encodeSlot(rack.config, levelIndex, side, col),
+    };
+  }
+  return null;
 }
 
 /** Libellé court d'un emplacement pour le bandeau de navigation. */
